@@ -1,0 +1,6 @@
+__pycache__/
+*.dmp
+*.mdmp
+*.dump
+*.bin
+.venv/
