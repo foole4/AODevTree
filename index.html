@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AODevTree · Память</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="memory.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+<header>
+  <strong class="brand"><svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M16 3 29 10 16 17 3 10Z" fill="#1c534c"/><path d="m3 16 13 7 13-7M3 22l13 7 13-7"/></svg>AODevTree</strong>
+  <nav aria-label="Источник">
+    <button id="demo">Пример</button>
+    <button id="live">Albion Online</button>
+    <button id="open">↑ &nbsp;Открыть .dmp</button>
+    <input id="file" hidden type="file" accept=".dmp,.mdmp,.dump">
+  </nav>
+  <span class="local">● &nbsp; Локально</span>
+  <button id="help" aria-label="Справка">?</button>
+</header>
+<div id="message" role="alert" hidden></div>
+<div class="layout">
+  <aside>
+    <div class="headline"><h2>Дерево памяти</h2><span id="count"></span></div>
+    <input id="search" type="search" placeholder="Поиск по дереву…" aria-label="Поиск по дереву">
+    <div id="tree"></div>
+    <div id="summary"></div>
+  </aside>
+  <main>
+    <div class="toolbar">
+      <button id="back" title="Назад">←</button><button id="next" title="Вперёд">→</button>
+      <form id="jump"><input id="address" aria-label="HEX-адрес" spellcheck="false" placeholder="0x…"><button title="Перейти к адресу">↵</button></form>
+      <button id="refresh" hidden>↻ Обновить</button>
+    </div>
+    <section class="intro">
+      <div id="path"></div>
+      <h1 id="title"></h1>
+      <div id="details"></div>
+    </section>
+    <div class="panes">
+      <div class="column">
+        <section class="card">
+          <div class="headline"><h2 id="heading"></h2><div id="pager"><button id="prevPage">‹</button><span id="page"></span><button id="nextPage">›</button></div></div>
+          <div id="viewer" tabindex="0" aria-label="Байты, навигация стрелками"></div>
+        </section>
+        <section class="card">
+          <div class="headline"><h2 id="related"></h2><span id="hint"></span></div>
+          <div id="links"></div>
+        </section>
+      </div>
+      <section class="card info">
+        <div class="headline"><h2>Инспектор</h2><span id="format"></span></div>
+        <div id="inspector"></div>
+      </section>
+    </div>
+    <p id="note"></p>
+  </main>
+</div>
+<dialog>
+  <form method="dialog"><button>Закрыть</button></form>
+  <h2>Как читать дерево</h2>
+  <p><b>Пример.</b> Это вымышленные структуры. Откройте World, перейдите по ссылке Player и выберите +0x08. В строке UInt32 вы увидите 875. Байты 6B 03 00 00 хранят младшую часть числа первой (little-endian).</p>
+  <p><b>Albion Online.</b> Запустите server.py на Windows и откройте игру. Кнопка Albion Online запрашивает карту в момент нажатия. Private — частные области, Image — образы модулей, Mapped — отображения. Reserve резервирует адреса, Commit означает выделение памяти, которая не обязательно находится в ОЗУ.</p>
+  <p><b>Снимок.</b> Откройте имеющийся Windows Minidump. Браузер читает только выбранные фрагменты файла. Совпадение числа с адресом — возможная ссылка, её тип неизвестен. Некоторые области могут отсутствовать.</p>
+  <p><b>Навигация.</b> Введите HEX-адрес и нажмите Enter. Выберите байт мышью или перемещайтесь стрелками. ← и → на панели возвращают к посещённым адресам.</p>
+</dialog>
+</body>
+</html>
