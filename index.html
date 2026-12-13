@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AODevTree · Память</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
   <script defer src="memory.js"></script>
   <script defer src="app.js"></script>
@@ -11,17 +12,30 @@
 <body>
 <header>
   <strong class="brand"><svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M16 3 29 10 16 17 3 10Z" fill="#1c534c"/><path d="m3 16 13 7 13-7M3 22l13 7 13-7"/></svg>AODevTree</strong>
-  <nav aria-label="Источник">
-    <button id="demo">Пример</button>
-    <button id="live">Albion Online</button>
-    <button id="open">↑ &nbsp;Открыть .dmp</button>
-    <input id="file" hidden type="file" accept=".dmp,.mdmp,.dump">
+  <nav aria-label="Снимки">
+    <button id="open" class="selected">＋ Снимок A</button>
+    <button id="second" disabled>＋ Снимок B</button>
+    <button id="swap" disabled>A ↔ B</button>
+    <button id="save" disabled>Сохранить A</button>
+    <input id="file" hidden type="file">
   </nav>
   <span class="local">● &nbsp; Локально</span>
   <button id="help" aria-label="Справка">?</button>
 </header>
 <div id="message" role="alert" hidden></div>
-<div class="layout">
+<section id="welcome">
+  <div class="kicker">AODevTree &nbsp; / &nbsp; ОФЛАЙН</div>
+  <h1>Исследуйте снимки памяти</h1>
+  <p>Откройте файл, чтобы разобрать структуру данных или сравнить два состояния по адресам.</p>
+  <button id="start">＋ Открыть файл</button>
+  <small>Windows Minidump · BIN / RAW · AOSNAP</small>
+  <div class="modes">
+    <article><strong>01 &nbsp; HEX и типы</strong><p>Читайте байты как числа, текст или адреса. Подписывайте поля структуры.</p></article>
+    <article><strong>02 &nbsp; Указатели</strong><p>Раскрывайте вложенные ссылки и отслеживайте циклы в дереве.</p></article>
+    <article><strong>03 &nbsp; Сравнение</strong><p>Найдите изменённые и отсутствующие диапазоны в двух снимках.</p></article>
+  </div>
+</section>
+<div class="layout" hidden>
   <aside>
     <div class="headline"><h2>Дерево памяти</h2><span id="count"></span></div>
     <input id="search" type="search" placeholder="Поиск по дереву…" aria-label="Поиск по дереву">
@@ -32,12 +46,16 @@
     <div class="toolbar">
       <button id="back" title="Назад">←</button><button id="next" title="Вперёд">→</button>
       <form id="jump"><input id="address" aria-label="HEX-адрес" spellcheck="false" placeholder="0x…"><button title="Перейти к адресу">↵</button></form>
-      <button id="refresh" hidden>↻ Обновить</button>
+      <button id="closeB" hidden>Убрать B</button>
     </div>
     <section class="intro">
       <div id="path"></div>
       <h1 id="title"></h1>
       <div id="details"></div>
+    </section>
+    <section class="card" id="comparison" hidden>
+      <div class="headline"><h2 id="compTitle"></h2><button id="compare">Сравнить целиком</button></div>
+      <div id="stats"></div><div id="changes"></div>
     </section>
     <div class="panes">
       <div class="column">
@@ -46,8 +64,14 @@
           <div id="viewer" tabindex="0" aria-label="Байты, навигация стрелками"></div>
         </section>
         <section class="card">
-          <div class="headline"><h2 id="related"></h2><span id="hint"></span></div>
+          <div class="headline"><h2>Дерево указателей</h2><span id="hint"></span></div>
           <div id="links"></div>
+        </section>
+        <section class="card">
+          <div class="headline"><h2>Поля структуры</h2><span id="fieldHint"></span></div>
+          <form id="addField"><input id="label" required maxlength="80" placeholder="Имя поля" aria-label="Имя поля">
+            <select id="type" aria-label="Тип поля"></select><button>＋ Поле</button></form>
+          <div id="fields"></div>
         </section>
       </div>
       <section class="card info">
@@ -58,13 +82,34 @@
     <p id="note"></p>
   </main>
 </div>
-<dialog>
+<dialog id="raw">
+  <h2>Создать снимок из бинарного файла</h2>
+  <p id="rawName"></p>
+  <form id="importRaw">
+    <label>Базовый адрес (HEX)<input id="base" value="0x0" required></label>
+    <label>Размер указателя <select id="width"><option value="8">64 бита</option><option value="4">32 бита</option></select></label>
+    <p>Если адрес неизвестен, оставьте 0. Тогда адреса будут соответствовать смещениям в файле.</p>
+    <button type="button" id="cancelRaw">Отмена</button> <button>Создать</button>
+  </form>
+</dialog>
+<dialog id="export">
+  <h2>Сохранить снимок A</h2>
+  <form id="write">
+    <label>Название<input required maxlength="120" id="filename"></label>
+    <label>Область <select id="scope"><option value="all">Все регионы</option><option value="region">Текущий регион</option><option value="range">Диапазон адресов</option></select></label>
+    <div id="bounds" hidden><label>Начало (HEX)<input id="from"></label><label>Конец включительно (HEX)<input id="to"></label></div>
+    <p>В файл .aosnap попадут выбранные байты, адреса и подписи. Пропуски между регионами сохранятся. Снимок может содержать конфиденциальные данные.</p>
+    <button id="cancelSave" type="button">Отмена</button> <button>Скачать .aosnap</button>
+  </form>
+</dialog>
+<dialog id="guide">
   <form method="dialog"><button>Закрыть</button></form>
   <h2>Как читать дерево</h2>
-  <p><b>Пример.</b> Это вымышленные структуры. Откройте World, перейдите по ссылке Player и выберите +0x08. В строке UInt32 вы увидите 875. Байты 6B 03 00 00 хранят младшую часть числа первой (little-endian).</p>
-  <p><b>Albion Online.</b> Запустите server.py на Windows и откройте игру. Кнопка Albion Online запрашивает карту в момент нажатия. Private — частные области, Image — образы модулей, Mapped — отображения. Reserve резервирует адреса, Commit означает выделение памяти, которая не обязательно находится в ОЗУ.</p>
-  <p><b>Снимок.</b> Откройте имеющийся Windows Minidump. Браузер читает только выбранные фрагменты файла. Совпадение числа с адресом — возможная ссылка, её тип неизвестен. Некоторые области могут отсутствовать.</p>
-  <p><b>Навигация.</b> Введите HEX-адрес и нажмите Enter. Выберите байт мышью или перемещайтесь стрелками. ← и → на панели возвращают к посещённым адресам.</p>
+  <p><b>Источники.</b> Выберите уже имеющийся Minidump, бинарный файл или сохранённый .aosnap. Программа не подключается к процессам. Данные остаются в браузере.</p>
+  <p><b>Навигация.</b> Введите HEX-адрес или выберите байт. Стрелки на клавиатуре двигают выделение. Стрелки в панели возвращают к посещённым адресам.</p>
+  <p><b>Дерево.</b> Каждый узел проверяет до 256 байт с указанного адреса с шагом 4 или 8. Раскройте строку для просмотра следующего уровня. Совпадение числа с адресом не доказывает, что это указатель.</p>
+  <p><b>Структуры.</b> Выберите байт, укажите имя и тип поля. Смещения отсчитываются от начала региона. Сохраните A для переноса разметки. Числа читаются в порядке little-endian.</p>
+  <p><b>Сравнение.</b> Оранжевым отмечены различия, синим — байты только в A. Значения в инспекторе идут от A к B. Адреса сопоставляются без поправки на перемещение объектов. Поменяйте снимки, чтобы открыть регионы только из B.</p>
 </dialog>
 </body>
 </html>

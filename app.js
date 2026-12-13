@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const pageSize = 256;
 let source, region, address, historyList, position, groups, request = 0, paint = 0;
 let expanded = new Set(), treePages = new Map();
-const live = () => source.mode === "live";
+let other, scan, pending;
 const fmt = n => hex(n, 8);
 const nameOf = r => r.title || fmt(r.base);
 function size(n) {
@@ -30,10 +30,19 @@ function message(text = "") {
 }
 function install(model, preferred) {
   if (!model.regions.length) throw Error("Нет доступных регионов.");
+  cancelScan();
   source = model;
+  source.fields ??= [];
+  $("welcome").hidden=true;
+  document.querySelector(".layout").hidden=false;
+  $("second").disabled=$("save").disabled=false;
+  $("swap").disabled=$("comparison").hidden=$("closeB").hidden=!other;
+  $("compTitle").textContent=other?"A · "+source.name+"  →  B · "+other.name:"";
+  $("stats").textContent="";
+  $("changes").replaceChildren();
   groups = new Map();
   for (const r of source.regions) {
-    r.search = [r.title,hex(r.base),fmt(r.base),r.kind,r.flags,r.state].join(" ").toLowerCase();
+    r.search = [r.title,hex(r.base),fmt(r.base),r.kind].join(" ").toLowerCase();
     if (!groups.has(r.kind)) groups.set(r.kind, []);
     const list = groups.get(r.kind);
     r.index = list.length;
@@ -45,16 +54,10 @@ function install(model, preferred) {
   position = -1;
   region = null;
   $("search").value = "";
-  $("summary").textContent = source.name + (live() ? " · PID " + source.pid + " · " + source.time : "") +
-    " · " + size(source.regions.reduce((s,r) => s+r.size,0)) + (live() ? " адресного пространства" : "");
-  $("refresh").hidden = !live();
-  $("pager").hidden = live();
-  for (const id of ["demo","open","live"])
-    $(id).classList.toggle("selected", source.mode === (id === "open" ? "dump" : id));
-  $("note").textContent = live()
-    ? "VirtualQueryEx показывает границы и атрибуты регионов. Содержимое памяти процесса не читается. Карта обновляется вручную."
-    : source.mode === "demo" ? "Учебная модель с вымышленными адресами и полями. Выберите байт или перейдите по ссылке в таблице полей."
-    : "Файл остаётся в браузере. Число, попавшее в диапазон снимка, не обязательно является указателем.";
+  $("summary").textContent = source.name + " · " + size(source.regions.reduce((s,r) => s+r.size,0)) +
+    (source.created?" · "+new Date(source.created).toLocaleString("ru"):"");
+  $("note").textContent = other ? "Сравнение по адресам. Оранжевый — изменено, синий — только в A. Значения указаны в порядке A → B."
+    : "Файл остаётся в браузере. Совпадение с адресом не гарантирует, что значение является указателем.";
   go(preferred != null && locate(source.regions,preferred) ? preferred : source.regions[0].base);
 }
 function tree() {
@@ -74,10 +77,6 @@ function tree() {
     };
     folder.append(el("summary", key + "  ·  " + list.length));
     const limit = 60;
-    if (live()) {
-      const commit = list.reduce((n,x) => n+(x.state==="Commit" ? x.size : 0),0);
-      folder.append(el("small","Commit · " + size(commit),"aggregate"));
-    }
     const start = treePages.get(key) || 0;
     function move(step) {
       treePages.set(key, start + step);
@@ -85,21 +84,13 @@ function tree() {
       $("tree").scrollTop = 0;
     }
     if (start > 0) folder.append(btn("↑ Предыдущие", () => move(-limit)));
-    let block, allocation;
     for (const r of list.slice(start,start+limit)) {
-      if (live() && allocation !== r.allocation) {
-        allocation = r.allocation;
-        block = el("details",null,"allocation");
-        block.open = allocation === region.allocation || !!filter;
-        block.append(el("summary",fmt(allocation)));
-        folder.append(block);
-      }
       const row = btn(null, () => go(r.base), "row" + (r === region ? " selected" : ""));
       row.dataset.base = r.base;
       const label = el("span");
-      label.append(el("b",nameOf(r)),el("small",r.title ? fmt(r.base) : r.state + "  " + r.flags));
+      label.append(el("b",nameOf(r)),el("small",r.title ? fmt(r.base) : r.kind));
       row.append(label,el("span", size(r.size),"size"));
-      (block || folder).append(row);
+      folder.append(row);
     }
     if (start+limit < list.length) folder.append(btn("↓ Следующие", () => move(limit)));
     $("tree").append(folder);
@@ -144,13 +135,13 @@ function go(target, remember = true) {
   $("path").textContent = source.name + "   /   " + r.kind;
   $("title").textContent = nameOf(r);
   $("details").textContent = fmt(r.base) + " — " + fmt(end(r)-1n) + "   ·   " + size(r.size) +
-    (live() ? "   ·   " + r.state + "   ·   " + r.flags : "   ·   +" + hex(address-r.base,2));
+    ("   ·   +" + hex(address-r.base,2));
   const rev = ++paint;
   $("inspector").replaceChildren();
   $("links").replaceChildren();
   $("viewer").replaceChildren();
-  if (live()) renderMap(r);
-  else renderBytes(r,Number(address-r.base),rev).catch(e => {
+  $("fields").replaceChildren();
+  renderBytes(r,Number(address-r.base),rev).catch(e => {
     if (rev === paint) message("Не удалось прочитать файл. " + e.message);
   });
 }
@@ -159,49 +150,27 @@ function pair(label,value) {
   row.append(el("span",label),el("b",value));
   $("inspector").append(row);
 }
-function link(label,value,target,selected = false) {
-  const row = btn(null, () => go(target), "line" + (selected ? " selected" : ""));
-  row.append(el("span",label),el("em",value + " ↗"));
-  $("links").append(row);
-}
-function renderMap(r) {
-  $("heading").textContent = "Блок выделения";
-  $("format").textContent = "Windows";
-  $("related").textContent = "Регионы блока";
-  const list = source.regions.filter(x => x.allocation === r.allocation);
-  const total = list.reduce((n,x) => n+x.size,0);
-  $("hint").textContent = list.length + " · " + size(total);
-  const chart = el("div",null,"bar");
-  for (const x of list) {
-    const b = btn("", () => go(x.base), x === r ? "selected" : "");
-    b.style.flexGrow = x.size / total * 100;
-    b.title = fmt(x.base) + " · " + size(x.size);
-    chart.append(b);
+async function pageB(start,n) {
+  const out=new Int16Array(n).fill(-1);
+  if (!other) return out;
+  const stop=start+BigInt(n);
+  const model=other;
+  for (const r of model.regions) {
+    if (r.base>=stop) break;
+    if (end(r)<=start) continue;
+    const at=r.base<start?start:r.base;
+    const offset=Number(at-start);
+    const v=await Memory.bytes(model,at,n-offset);
+    out.set(new Uint8Array(v.buffer),offset);
   }
-  $("viewer").append(chart, el("p", "Доля выбранного региона в блоке · " + (100*r.size/total).toFixed(2) + " %"));
-  const idx = list.indexOf(r);
-  const start = Math.max(0,idx-24);
-  if (start) link("Предыдущие", "↑",list[start-1].base);
-  for (const x of list.slice(start,start+50))
-    link(fmt(x.base), x.state+" · "+x.flags+" · "+size(x.size),x.base,x===r);
-  if (list.length > start+50) link("Следующие", "↓", list[start+50].base);
-  pair("Адрес",fmt(address));
-  pair("База блока",fmt(r.allocation));
-  pair("Смещение","+" + hex(address-r.base));
-  pair("Байт",r.size.toLocaleString("ru"));
-  pair("Тип",r.kind);
-  pair("Состояние",r.state);
-  pair("Права",r.flags);
-  $("inspector").append(el("p","R — чтение, W — запись, X — исполнение, C — копирование при записи. Guard — охраняемая страница."));
-}
-function pointer(view, offset) {
-  if (view.byteLength-offset < source.width) return null;
-  return source.width === 8 ? view.getBigUint64(offset,true) : BigInt(view.getUint32(offset,true));
+  return out;
 }
 async function renderBytes(r, offset, rev) {
   const start = Math.floor(offset/pageSize)*pageSize;
   const length = Math.min(pageSize,r.size-start);
-  const buffer = await source.file.slice(r.offset+start,r.offset+Math.min(start+length+32,r.size)).arrayBuffer();
+  const [buffer,reference,bView] = await Promise.all([
+    source.file.slice(r.offset+start,r.offset+Math.min(start+length+64,r.size)).arrayBuffer(),
+    pageB(r.base+BigInt(start),length),Memory.bytes(other,address,64)]);
   if (rev !== paint) return;
   const bytes = new Uint8Array(buffer), v = new DataView(buffer);
   const at = offset-start;
@@ -231,6 +200,10 @@ async function renderBytes(r, offset, rev) {
           go(page+BigInt(j));
         },j===at ? "chosen" : j>at && j<at+source.width ? "inrange" : !bytes[j] ? "zero" : "");
         b.title = fmt(page+BigInt(j));
+        if (other) {
+          if (reference[j]!==bytes[j]) b.classList.add(reference[j]<0?"missing":"diff");
+          b.title+=" · B "+(reference[j]<0?"—":hex(reference[j],2));
+        }
         b.tabIndex = -1;
         td.append(b);
       }
@@ -243,61 +216,18 @@ async function renderBytes(r, offset, rev) {
   $("format").textContent = "LE · " + source.width*8 + " бит";
   pair("Адрес",fmt(address));
   pair("Смещение","+"+hex(offset,2));
-  for (const [type,width] of [["Uint8",1],["Uint16",2],["Int32",4],["Uint32",4],["BigInt64",8],["Float32",4],["Float64",8]]) {
-    const value = at+width<=v.byteLength ? v["get"+type](at,true) : null;
-    pair(type.replace("Big","").replace("Uint","UInt"),value===null ? "—" :
-      type.startsWith("Float") ? Number(value.toPrecision(8)).toString() : String(value));
+  if (other) pair("HEX · A → B",hex(bytes[at],2)+" → "+(reference[at]<0?"—":hex(reference[at],2)));
+  for (const type of Object.keys(Memory.widths)) {
+    const a=Memory.interpret(v,at,type,source.width);
+    const b=other && Memory.interpret(bView,0,type,other.width);
+    pair(type,other && b!==a ? a+" → "+b:a);
   }
-  const ptr = pointer(v,at);
-  pair("Pointer",ptr==null ? "—" : fmt(ptr));
-  const str = new TextDecoder().decode(bytes.slice(at,at+32)).split("\0")[0];
-  pair("UTF-8",str.replace(/[\x00-\x1f\x7f]/g,"·") || "—");
-  if (ptr && locate(source.regions,ptr))
-    $("inspector").append(btn("Перейти по адресу →",() => go(ptr),"target"));
-  $("related").textContent = r.labels ? "Поля структуры" : "Возможные ссылки";
-  $("hint").textContent = r.labels ? "Смещение / поле" : "На текущей странице";
-  if (r.labels) {
-    for (const [pos,label] of r.labels) {
-      const target = label.includes("→") ? pointer(v,pos) : r.base+BigInt(pos);
-      link("+"+hex(pos,2),label,target,offset===pos);
-    }
-  } else {
-    for (let j=Number((-page & BigInt(source.width-1)));j<length;j+=source.width) {
-      const p = pointer(v,j);
-      if (p && locate(source.regions,p)) link("+"+hex(j+start,2),fmt(p),p,j===at);
-    }
-    if (!$("links").childElementCount) $("links").append(el("p","На странице нет выровненных значений, совпадающих с адресами снимка."));
-  }
+  const ptr=Memory.interpret(v,at,"Pointer",source.width);
+  if (ptr!=="—" && BigInt(ptr) && locate(source.regions,BigInt(ptr)))
+    $("inspector").append(btn("Перейти по адресу →",() => go(BigInt(ptr)),"target"));
+  $("hint").textContent=fmt(address)+" · до 256 Б";
+  await Promise.all([branches($("links"),address,[],rev),showFields(rev)]);
 }
-async function load(fn) {
-  const id = ++request;
-  message();
-  try {
-    const model = await fn();
-    if (request === id) install(model, live() && model.pid === source.pid ? address : null);
-  } catch (e) {
-    if (request === id) message(e.message + " Текущий источник не изменён.");
-  }
-}
-$("demo").onclick = () => { ++request; install(Memory.demo()); };
-$("live").onclick = $("refresh").onclick = () => load(async () => {
-  if (location.protocol === "file:") throw Error("Для карты запустите run-devtree.ps1 и откройте сайт по HTTP.");
-  const res = await fetch("/api/map");
-  if (!res.headers.get("content-type")?.includes("application/json")) throw Error("Запустите server.py.");
-  const data = await res.json();
-  if (!res.ok) throw Error(data.error);
-  for (const r of data.regions) {
-    r.base = BigInt(r.base);
-    r.allocation = BigInt(r.allocation);
-  }
-  return {...data, mode:"live", time:new Date().toLocaleTimeString("ru")};
-});
-$("open").onclick = () => $("file").click();
-$("file").onchange = () => {
-  const file = $("file").files[0];
-  if (file) load(() => Memory.dump(file));
-  $("file").value = "";
-};
 $("jump").onsubmit = e => {
   e.preventDefault();
   const s = $("address").value.trim().replace(/^0x/i,"");
@@ -307,14 +237,207 @@ $("jump").onsubmit = e => {
 $("search").oninput = () => {treePages.clear(); tree();};
 $("back").onclick = () => go(historyList[--position],false);
 $("next").onclick = () => go(historyList[++position],false);
-$("help").onclick = () => document.querySelector("dialog").showModal();
-$("viewer").onkeydown = e => {
-  if (live()) return;
-  const cols = $("viewer").querySelector("tr")?.children.length-2;
-  const delta = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-cols,ArrowDown:cols}[e.key];
-  if (!delta) return;
+$("help").onclick=()=>$("guide").showModal();
+$("viewer").onkeydown=e=>{
+  const cols=$("viewer").querySelector("tr")?.children.length-2;
+  const d={ArrowLeft:-1,ArrowRight:1,ArrowUp:-cols,ArrowDown:cols}[e.key];
+  if (!d) return;
   e.preventDefault();
-  const target = address + BigInt(delta);
-  if (target>=region.base && target<end(region)) go(target);
+  const next=address+BigInt(d);
+  if (next>=region.base && next<end(region)) go(next);
 };
-install(Memory.demo());
+
+async function branches(container,base,parents,rev) {
+  const links=await Memory.pointers(source,base);
+  if (rev!==paint) return;
+  if (!links.length) container.append(el("p","Нет совпадений с адресами снимка."));
+  const chain=[...parents,base];
+  for (const {delta,target} of links) {
+    const loop=chain.includes(target);
+    const title="+"+hex(delta,2)+" → "+fmt(target)+(loop?" · цикл":"");
+    const box=el("details"), summary=el("summary",title);
+    const jump=btn("Открыть",e=>{e.preventDefault();go(target);});
+    summary.append(jump);
+    box.append(summary);
+    if (loop || chain.length>=24) {
+      container.append(btn(title+" ↗",()=>go(target)),el("br"));
+      continue;
+    }
+    box.ontoggle=()=>{
+      if (!box.open || box.dataset.loaded) return;
+      box.dataset.loaded="1";
+      branches(box,target,chain,rev).catch(e=>message(e.message));
+    };
+    container.append(box);
+  }
+}
+for (const type of Object.keys(Memory.widths)) $("type").append(el("option",type));
+$("type").value="Uint32";
+$("addField").onsubmit=e=>{
+  e.preventDefault();
+  const name=$("label").value.trim();
+  if (!name) return;
+  const at=hex(address),type=$("type").value;
+  const existing=source.fields.find(f=>f.at===at && f.type===type);
+  if (existing) existing.name=name;
+  else {
+    if (source.fields.length>=500) return message("Достигнут предел в 500 подписей.");
+    source.fields.push({at,name,type});
+  }
+  source.dirty=true;
+  $("label").value="";
+  go(address,false);
+};
+async function showFields(rev) {
+  const model=source, ref=other, current=region;
+  $("fieldHint").textContent="От "+fmt(region.base);
+  const list=model.fields.filter(f=>locate(model.regions,BigInt(f.at))===current)
+    .sort((x,y)=>Number(BigInt(x.at)-BigInt(y.at)));
+  if (!list.length) $("fields").append(el("p","Выберите первый байт поля и задайте его имя и тип."));
+  const rows=await Promise.all(list.map(async f=>{
+    const at=BigInt(f.at);
+    const [va,vb]=await Promise.all([Memory.bytes(model,at,64),Memory.bytes(ref,at,64)]);
+    const a=Memory.interpret(va,0,f.type,model.width);
+    const b=ref && Memory.interpret(vb,0,f.type,ref.width);
+    const row=el("div",null,"field");
+    const jump=btn(null,()=>go(at),"line"+(at===address?" selected":""));
+    jump.append(el("span","+"+hex(at-current.base,2)+" · "+f.name+" · "+f.type),
+      el("em",ref && a!==b?a+" → "+b:a));
+    const remove=btn("×",()=>{
+      model.fields=model.fields.filter(x=>x!==f);
+      model.dirty=true;
+      go(address,false);
+    });
+    remove.title="Убрать подпись";
+    row.append(jump,remove);
+    return row;
+  }));
+  if (rev===paint) $("fields").append(...rows);
+}
+
+function accept(model,slot) {
+  const old=slot==="B"?other:source;
+  if (old?.dirty && !confirm("В снимке есть несохранённые подписи. Закрыть его?")) return;
+  model.fields??=[];
+  if (slot==="B") {
+    other=model;
+    install(source,address);
+  } else install(model);
+}
+function pick(slot) {
+  $("file").dataset.slot=slot;
+  $("file").click();
+}
+$("open").onclick=$("start").onclick=()=>pick("A");
+$("second").onclick=()=>pick("B");
+$("file").onchange=async()=>{
+  const file=$("file").files[0],slot=$("file").dataset.slot;
+  $("file").value="";
+  if (!file) return;
+  const id=++request;
+  try {
+    const magic=await file.slice(0,4).text();
+    if (id!==request) return;
+    if (magic==="MDMP" || magic==="AOS1") {
+      const model=await (magic==="MDMP"?Memory.dump(file):Memory.reopen(file));
+      if (id===request) accept(model,slot);
+    } else if (/\.(dmp|mdmp|aosnap)$/i.test(file.name)) {
+      throw Error("Неизвестный формат снимка. Ожидается Windows Minidump или AOS1.");
+    } else {
+      pending={file,slot};
+      $("rawName").textContent=file.name+" · "+size(file.size);
+      $("base").value=slot==="B"?fmt(source.regions[0].base):"0x0";
+      $("width").value=String(slot==="B"?source.width:8);
+      $("raw").showModal();
+    }
+  } catch(e) {message(e.message);}
+};
+$("raw").onclose=()=>{ pending=null; };
+$("cancelRaw").onclick=()=>$("raw").close();
+$("importRaw").onsubmit=e=>{
+  e.preventDefault();
+  try {
+    const {file,slot}=pending;
+    const model=Memory.raw(file,Memory.parse($("base").value),Number($("width").value));
+    $("raw").close();
+    accept(model,slot);
+  } catch(err) { $("rawName").textContent=err.message; }
+};
+function swap(at) {
+  const next=other;
+  other=source;
+  install(next,at);
+}
+$("swap").onclick=()=>swap(address);
+$("closeB").onclick=()=>{
+  if (other.dirty && !confirm("Закрыть B без сохранения подписей?")) return;
+  other=null;
+  install(source,address);
+};
+
+$("save").onclick=()=>{
+  $("filename").value=source.name.slice(0,120);
+  $("scope").value="all";
+  $("bounds").hidden=true;
+  $("from").value=fmt(address);
+  $("to").value=fmt(end(region)-1n);
+  $("export").showModal();
+};
+$("cancelSave").onclick=()=>$("export").close();
+$("scope").onchange=()=>{$("bounds").hidden=$("scope").value!=="range";};
+$("write").onsubmit=e=>{
+  e.preventDefault();
+  try {
+    const name=$("filename").value.trim()||"snapshot";
+    let from,to;
+    if ($("scope").value==="region") {from=region.base;to=end(region);}
+    if ($("scope").value==="range") {
+      from=Memory.parse($("from").value);
+      to=Memory.parse($("to").value)+1n;
+    }
+    const file=Memory.snapshot(source,name,from,to);
+    const a=el("a");
+    a.download=name.replace(/[^а-яёa-z0-9._ -]/gi,"_")+".aosnap";
+    a.href=URL.createObjectURL(file);
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+    if ($("scope").value==="all") source.dirty=false;
+    $("export").close();
+    message();
+  } catch(err) {alert(err.message);}
+};
+
+function cancelScan() {
+  scan?.abort();
+  scan=null;
+  $("compare").textContent="Сравнить целиком";
+}
+$("compare").onclick=async()=>{
+  if (scan) {
+    cancelScan();
+    $("stats").textContent="Сравнение остановлено.";
+    return;
+  }
+  scan=new AbortController();
+  const op=scan;
+  $("compare").textContent="Остановить";
+  $("changes").replaceChildren();
+  $("stats").textContent="Сравниваю…";
+  try {
+    const result=await Memory.compare(source,other,n=>{
+      if (scan===op) $("stats").textContent="Сравниваю… "+Math.floor(n*100)+" %";
+    },op.signal);
+    if (scan!==op) return;
+    const labels={changed:"Изменено",onlyA:"Только A",onlyB:"Только B",same:"Совпадает"};
+    $("stats").textContent=Object.entries(labels).map(([k,v])=>v+" · "+result[k].toLocaleString("ru")+" Б").join("   /   ")+
+      (result.count>500?" · Показаны первые 500 диапазонов.":"")+
+      (result.changed+result.same===0?" · Нет общих адресов.":"");
+    for (const r of result.runs) {
+      const row=btn(null,()=>r.kind==="onlyB"?swap(r.base):go(r.base),"line");
+      row.append(el("span",fmt(r.base)+" · "+size(r.size)),el("em",labels[r.kind]+(r.kind==="onlyB"?" · открыть в A":"")+" ↗"));
+      $("changes").append(row);
+    }
+  } catch(err) {
+    if (scan===op) $("stats").textContent=err.message;
+  } finally { if (scan===op) cancelScan(); }
+};

@@ -1,7 +1,6 @@
 import http.client
 import threading
 import unittest
-from unittest.mock import patch
 import server
 
 
@@ -35,12 +34,6 @@ class Tests(unittest.TestCase):
         for key in ("Host", "Origin", "Sec-Fetch-Site"):
             self.assertEqual(self.get("/api/map", **{key: "cross-site"})[0], 403)
 
-    def test_map(self):
-        with patch.object(server, "windows_map", return_value={"pid": 12}):
-            self.assertEqual(self.get("/api/map"), (200, b'{"pid": 12}'))
-        with patch.object(server, "windows_map", side_effect=PermissionError("Denied")):
-            self.assertEqual(self.get("/api/map")[0], 503)
-
-    def test_flags(self):
-        self.assertEqual(server.protection(0x104), "RW- Guard")
-        self.assertEqual(server.protection(0x20), "R-X")
+    def test_no_process_api(self):
+        for route in ("/api/map", "/api/roots", "/api/mem"):
+            self.assertEqual(self.get(route)[0], 404)
